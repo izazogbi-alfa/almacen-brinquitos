@@ -4,6 +4,7 @@ import {
   esquemaConNombreRepetido,
   mensajeNombreEsquemaDuplicado,
   nombreEsquemaDuplicado,
+  ordenarEsquemasPorNombre,
 } from "../src/lib/catalogos.ts";
 import { tituloEtiqueta } from "../src/lib/titulo-etiqueta.ts";
 import type { EsquemaCatalogo } from "../src/lib/types.ts";
@@ -59,6 +60,22 @@ assert.equal(
 assert.equal(
   mensajeNombreEsquemaDuplicado(draftNuevo, "Camisas", "esq-nuevo"),
   null,
+);
+
+const desorden = [
+  esq("1", "Velas"),
+  esq("2", "Bata Bautizo"),
+  esq("3", "Zapato"),
+  esq("4", "niño"),
+  esq("5", "Camisa"),
+];
+assert.deepEqual(
+  ordenarEsquemasPorNombre(desorden).map((e) => e.nombre),
+  ["Bata Bautizo", "Camisa", "niño", "Velas", "Zapato"],
+);
+assert.deepEqual(
+  desorden.map((e) => e.nombre),
+  ["Velas", "Bata Bautizo", "Zapato", "niño", "Camisa"],
 );
 
 console.log("ok nombre-esquema");

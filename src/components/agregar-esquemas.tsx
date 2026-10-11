@@ -32,6 +32,7 @@ import {
   tituloEtiqueta,
   tituloTalla,
 } from "@/lib/titulo-etiqueta";
+import { ordenarEsquemasPorNombre } from "@/lib/catalogos";
 import type { Catalogos } from "@/lib/types";
 
 function ChipCatalogo({
@@ -197,7 +198,7 @@ export function DialogAgregarEsquemas({
         if (!open) resetAlCerrar();
       }}
     >
-      <DialogContent className="flex max-h-[90vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-lg">
+      <DialogContent className="top-3 flex max-h-[calc(100dvh-9rem-env(safe-area-inset-bottom,0px)-1.25rem)] translate-y-0 flex-col gap-0 overflow-hidden p-0 sm:top-1/2 sm:max-h-[calc(100dvh-6rem)] sm:max-w-lg sm:-translate-y-1/2">
         {paso === "elegir" ? (
           <div className="flex min-h-0 flex-1 flex-col">
             <DialogHeader className="space-y-2 p-4 pb-2 text-left">
@@ -205,8 +206,8 @@ export function DialogAgregarEsquemas({
               <DialogDescription>
                 Elige el esquema ya armado en Configuración que mejor le queda a
                 este artículo, y cómo se captura. Es el mismo para existencias,
-                pedidos y recepción. Quien cuenta no lo cambia. Clave y nombre
-                no se tocan aquí.
+                pedidos y recepción. Al guardar el esquema también se guarda la
+                ficha: clave, nombre, código de proveedor e imágenes.
               </DialogDescription>
             </DialogHeader>
             <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3">
@@ -219,7 +220,7 @@ export function DialogAgregarEsquemas({
                 <section className="space-y-2">
                   <Label>Esquema que mejor le queda</Label>
                   <div className="flex flex-col gap-2">
-                    {catalogos.esquemas.map((e) => (
+                    {ordenarEsquemasPorNombre(catalogos.esquemas).map((e) => (
                       <Button
                         key={e.id}
                         type="button"
@@ -347,9 +348,9 @@ export function DialogAgregarEsquemas({
             <DialogHeader className="text-left">
               <DialogTitle>Guardar esquema</DialogTitle>
               <DialogDescription>
-                Vas a dejar {resumen.esquemaNombre} para existencias, pedidos y
-                recepción. Escribe tu contraseña de administradora. Si te
-                equivocas, no se guarda.
+                Vas a guardar {resumen.esquemaNombre} y la ficha para
+                existencias, pedidos y recepción. Escribe tu contraseña de
+                administradora. Si te equivocas, no se guarda.
               </DialogDescription>
             </DialogHeader>
             <div className="space-y-2">

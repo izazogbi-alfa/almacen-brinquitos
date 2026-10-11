@@ -154,6 +154,18 @@ export function claveNombreEsquema(nombre: string): string {
   return tituloEtiqueta(nombre).toLocaleLowerCase("es");
 }
 
+/** Lista para elegir un esquema. No cambia el orden que se guarda arrastrando. */
+export function ordenarEsquemasPorNombre(
+  esquemas: EsquemaCatalogo[],
+): EsquemaCatalogo[] {
+  return [...esquemas].sort((a, b) =>
+    a.nombre.localeCompare(b.nombre, "es", {
+      sensitivity: "base",
+      numeric: true,
+    }),
+  );
+}
+
 /** Otro esquema con el mismo nombre (recortes, mayúsculas). No compara el propio id. */
 export function esquemaConNombreRepetido(
   esquemas: EsquemaCatalogo[],

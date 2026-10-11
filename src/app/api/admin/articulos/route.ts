@@ -112,11 +112,11 @@ export async function POST(request: Request) {
   }
 
   try {
-    if (soloIdentidad && body && ("foto" in body || "fotos" in body)) {
+    if (body && ("foto" in body || "fotos" in body)) {
       imagenes = imagenesDeFicha(body);
     }
     const codigoProveedor =
-      soloIdentidad && body && "codigoProveedor" in body
+      body && "codigoProveedor" in body
         ? codigoProveedorAlGuardar(body.codigoProveedor)
         : undefined;
     const producto = await withStore((store) => {
@@ -192,11 +192,9 @@ export async function POST(request: Request) {
       prev.nombre = nombreTitulo;
       prev.nombreAutorizado = true;
       prev.sku = clave;
-      if (soloIdentidad) {
-        ponerImagenes(prev);
-        if (codigoProveedor !== undefined) {
-          ponerCodigoProveedor(prev, codigoProveedor);
-        }
+      ponerImagenes(prev);
+      if (codigoProveedor !== undefined) {
+        ponerCodigoProveedor(prev, codigoProveedor);
       }
       if (!soloIdentidad) {
         if (!esquemaId) {

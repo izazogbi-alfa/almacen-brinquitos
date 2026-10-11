@@ -16,6 +16,7 @@ import {
 import {
   clonarEsquemaCatalogo,
   mensajeNombreEsquemaDuplicado,
+  ordenarEsquemasPorNombre,
 } from "@/lib/catalogos";
 import { useInventory } from "@/lib/inventory-context";
 import type { EsquemaCatalogo } from "@/lib/types";
@@ -145,7 +146,7 @@ function PaginaEsquemas() {
       : -1;
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 pb-[calc(4.5rem+env(safe-area-inset-bottom,0px))] sm:pb-0">
       <CabeceraConfiguracion
         titulo="Esquemas de conteo"
         descripcion="Tú armas los esquemas. Pulsa uno ya guardado para Editar o Clonar esquema (pide contraseña). + Esquema crea uno nuevo. Elige PDF compacto o detallado antes de guardar."
@@ -155,8 +156,8 @@ function PaginaEsquemas() {
           <div>
             <p className="text-sm font-medium">Tus esquemas guardados</p>
             <p className="mt-1 text-sm text-muted-foreground">
-              Pulsa un nombre para editarlo o clonarlo. Arrastra abajo para
-              cambiar el orden.
+              Los nombres van en orden alfabético. Pulsa uno para editarlo o
+              clonarlo. Arrastra abajo para cambiar el orden.
             </p>
           </div>
           <Button
@@ -177,7 +178,7 @@ function PaginaEsquemas() {
           </p>
         ) : (
           <div className="space-y-2">
-            {draft.esquemas.map((e) => {
+            {ordenarEsquemasPorNombre(draft.esquemas).map((e) => {
               const activo = modoEditor?.esquemaId === e.id;
               const guardado = esquemaGuardado(e.id);
               return (

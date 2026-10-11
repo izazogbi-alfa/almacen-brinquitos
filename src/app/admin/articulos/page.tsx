@@ -579,11 +579,17 @@ function ArticulosAdmin() {
             tallas: asignacion.tallas,
             especificaciones: asignacion.especificaciones,
             formaCaptura: asignacion.formaCaptura,
+            foto: foto ?? "",
+            fotos,
+            codigoProveedor,
             password: claveAdmin,
           });
           setFicha(guardado);
+          setCodigoProveedor(guardado.codigoProveedor ?? "");
+          setFoto(guardado.foto);
+          setFotos(guardado.fotos ?? []);
           aplicarDesdeProducto(guardado);
-          toast.success("Esquema guardado para existencias, pedidos y recepción");
+          toast.success("Esquema y ficha guardados");
         }}
       />
 
