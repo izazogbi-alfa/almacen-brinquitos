@@ -196,7 +196,13 @@ function ArticulosAdmin() {
   }
 
   return (
-    <div className="space-y-4">
+    <div
+      className={cn(
+        "space-y-4",
+        formVisible &&
+          "pb-[calc(4.5rem+env(safe-area-inset-bottom,0px))] sm:pb-0",
+      )}
+    >
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div>
           <h2 className="font-heading text-2xl font-semibold tracking-tight">
