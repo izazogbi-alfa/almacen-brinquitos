@@ -7,6 +7,8 @@ export type FilaCatalogo = {
   nombre: string;
   /** Si falta, no se toca la foto actual. */
   foto?: string;
+  /** Hash de la imagen cruda del Excel. Se compara con `fotoArchivo`, no con la URL. */
+  fotoHash?: string;
 };
 
 export type DiffCatalogo = {
@@ -157,20 +159,31 @@ export function parseAnclasDibujo(xml: string): { row: number; embed: string }[]
 
 export function parseRelsDibujo(xml: string): Record<string, string> {
   const mapa: Record<string, string> = {};
-  const re =
-    /<Relationship\b[^>]*\bId="([^"]+)"[^>]*\bTarget="([^"]+)"[^>]*\/?>/gi;
+  const re = /<Relationship\b([^>]*)>/gi;
   let m: RegExpExecArray | null;
   while ((m = re.exec(xml))) {
-    mapa[m[1]] = m[2].replace(/\\/g, "/");
+    const attrs = m[1] ?? "";
+    const id = attrs.match(/\bId="([^"]+)"/i)?.[1];
+    const target = attrs.match(/\bTarget="([^"]+)"/i)?.[1];
+    if (!id || !target) continue;
+    mapa[id] = target.replace(/\\/g, "/");
   }
   return mapa;
 }
 
-/** Fila 0-based de la hoja → data URL. Imágenes flotantes de Excel clásico. */
-export function fotosEmpotradasPorFila(wb: XLSX.WorkBook): Map<number, string> {
-  const out = new Map<number, string>();
+function mediaPathDeTarget(target: string) {
+  const limpio = target.replace(/\\/g, "/");
+  if (limpio.startsWith("/")) return limpio.slice(1);
+  const nombre = limpio.split("/").pop();
+  return nombre ? `xl/media/${nombre}` : "";
+}
+
+function recorrerFotosEmpotradas(
+  wb: XLSX.WorkBook,
+  visit: (row: number, bytes: Uint8Array, mediaPath: string) => void,
+) {
   const files = (wb as LibroConArchivos).files;
-  if (!files) return out;
+  if (!files) return;
   const keys = Object.keys(files);
   const drawings = keys.filter((k) =>
     /xl\/drawings\/drawing\d+\.xml$/i.test(k.replace(/\\/g, "/")),
@@ -185,27 +198,48 @@ export function fotosEmpotradasPorFila(wb: XLSX.WorkBook): Map<number, string> {
     for (const ancla of parseAnclasDibujo(xml)) {
       const target = rels[ancla.embed];
       if (!target) continue;
-      const mediaPath = target.startsWith("/")
-        ? target.slice(1)
-        : `xl/media/${target.split("/").pop()}`;
+      const mediaPath = mediaPathDeTarget(target);
       const bytes = bytesDeEntrada(archivoZip(files, mediaPath));
       if (!bytes || bytes.length < 24) continue;
-      const data = `data:${mimeDeImagen(mediaPath)};base64,${aBase64(bytes)}`;
-      if (!sanitizarFotoCatalogo(data) && data.length > FOTO_DATA_MAX) {
-        continue;
-      }
-      const foto = sanitizarFotoCatalogo(data) ?? (data.length <= FOTO_DATA_MAX ? data : undefined);
-      if (!foto) continue;
-      if (!out.has(ancla.row)) out.set(ancla.row, foto);
+      visit(ancla.row, bytes, mediaPath);
     }
   }
+}
+
+/** Fila 0-based → bytes crudos. No descarta fotos grandes. */
+export function fotosBytesPorFila(wb: XLSX.WorkBook): Map<number, Uint8Array> {
+  const out = new Map<number, Uint8Array>();
+  recorrerFotosEmpotradas(wb, (row, bytes) => {
+    if (!out.has(row)) out.set(row, bytes);
+  });
+  return out;
+}
+
+/** Fila 0-based de la hoja → data URL. Imágenes flotantes de una tabla chica. */
+export function fotosEmpotradasPorFila(wb: XLSX.WorkBook): Map<number, string> {
+  const out = new Map<number, string>();
+  recorrerFotosEmpotradas(wb, (row, bytes, mediaPath) => {
+    const data = `data:${mimeDeImagen(mediaPath)};base64,${aBase64(bytes)}`;
+    if (!sanitizarFotoCatalogo(data) && data.length > FOTO_DATA_MAX) {
+      return;
+    }
+    const foto =
+      sanitizarFotoCatalogo(data) ??
+      (data.length <= FOTO_DATA_MAX ? data : undefined);
+    if (!foto) return;
+    if (!out.has(row)) out.set(row, foto);
+  });
   return out;
 }
 
 export function matrizDesdeLibro(
   datos: ArrayBuffer | Uint8Array | string,
   nombreArchivo = "",
-): { matriz: unknown[][]; fotosFila: Map<number, string> } {
+): {
+  matriz: unknown[][];
+  fotosFila: Map<number, string>;
+  fotosBytes: Map<number, Uint8Array>;
+} {
   try {
     const opts = { type: "array" as const, raw: false, bookFiles: true };
     const wb =
@@ -219,10 +253,12 @@ export function matrizDesdeLibro(
       defval: "",
       blankrows: true,
     }) as unknown[][];
-    const fotosFila = /\.csv$/i.test(nombreArchivo)
-      ? new Map<number, string>()
-      : fotosEmpotradasPorFila(wb);
-    return { matriz, fotosFila };
+    const esCsv = /\.csv$/i.test(nombreArchivo);
+    return {
+      matriz,
+      fotosFila: esCsv ? new Map() : fotosEmpotradasPorFila(wb),
+      fotosBytes: esCsv ? new Map() : fotosBytesPorFila(wb),
+    };
   } catch (err) {
     if (err instanceof Error && err.message.startsWith("No se pudo")) throw err;
     throw new Error("No se pudo leer el archivo. Prueba .xlsx o .csv.");
@@ -328,8 +364,19 @@ function mismoTexto(a: string, b: string) {
   return a.trim() === b.trim();
 }
 
+function fotoDeFilaCambia(
+  prev: { foto?: string; fotoArchivo?: string },
+  fila: FilaCatalogo,
+) {
+  if (fila.fotoHash) return fila.fotoHash !== (prev.fotoArchivo ?? "");
+  return Boolean(fila.foto) && fila.foto !== (prev.foto ?? "");
+}
+
 export function diffCatalogo(
-  productos: Pick<Producto, "sku" | "nombre" | "foto" | "nombreAutorizado">[],
+  productos: Pick<
+    Producto,
+    "sku" | "nombre" | "foto" | "nombreAutorizado" | "fotoArchivo"
+  >[],
   filas: FilaCatalogo[],
 ): DiffCatalogo {
   const actuales = new Map(
@@ -347,7 +394,7 @@ export function diffCatalogo(
     }
     const nombreCambia =
       !prev.nombreAutorizado && !mismoTexto(prev.nombre, fila.nombre);
-    const fotoCambia = Boolean(fila.foto) && fila.foto !== (prev.foto ?? "");
+    const fotoCambia = fotoDeFilaCambia(prev, fila);
     if (fotoCambia) fotosCambian.push(fila);
     if (nombreCambia || fotoCambia) actualizar.push(fila);
     else sinCambio.push(fila);
@@ -395,13 +442,14 @@ export function aplicarFilasCatalogo(
         colores: [],
         existenciasSucursal: [],
         ...(fila.foto ? { foto: fila.foto } : {}),
+        ...(fila.fotoHash ? { fotoArchivo: fila.fotoHash } : {}),
       };
       idx.set(claveNorm, next.length);
       next.push(creado);
       continue;
     }
     const prev = next[i];
-    next[i] = {
+    const actualizado: Producto = {
       ...prev,
       nombre: prev.nombreAutorizado
         ? prev.nombre
@@ -410,6 +458,29 @@ export function aplicarFilasCatalogo(
           : prev.nombre,
       foto: fila.foto ? fila.foto : prev.foto,
     };
+    if (fila.fotoHash) actualizado.fotoArchivo = fila.fotoHash;
+    else if (fila.foto) delete actualizado.fotoArchivo;
+    next[i] = actualizado;
   }
   return next;
+}
+
+/** Pone la URL pública y el hash. No toca nombre, stock, esquema ni código de proveedor. */
+export function ponerFotoArchivo(
+  productos: Producto[],
+  clave: string,
+  fotoUrl: string,
+  fotoHash: string,
+): { productos: Producto[]; aplicada: boolean; yaEstaba: boolean } {
+  const id = clave.trim().toUpperCase();
+  const i = productos.findIndex((p) => p.sku.trim().toUpperCase() === id);
+  if (i < 0) return { productos, aplicada: false, yaEstaba: false };
+  const prev = productos[i];
+  if (!prev) return { productos, aplicada: false, yaEstaba: false };
+  if (prev.fotoArchivo === fotoHash && prev.foto) {
+    return { productos, aplicada: true, yaEstaba: true };
+  }
+  const next = productos.slice();
+  next[i] = { ...prev, foto: fotoUrl, fotoArchivo: fotoHash };
+  return { productos: next, aplicada: true, yaEstaba: false };
 }

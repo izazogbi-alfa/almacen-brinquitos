@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { CabeceraConfiguracion } from "@/components/cabecera-configuracion";
 import { DialogQuitarConClave } from "@/components/dialog-quitar-con-clave";
@@ -16,7 +16,17 @@ import {
   type DiffCatalogo,
   type FilaCatalogo,
 } from "@/lib/actualizar-catalogo";
+import {
+  claveParaFoto,
+  esCatalogoDeFichas,
+  fichasDeMatriz,
+  filasDesdeFichas,
+  hashBytesFoto,
+} from "@/lib/catalogo-fichas";
+import { jpegCatalogoDeBytes } from "@/lib/foto-catalogo-cliente";
 import { HREF_CONFIGURACION } from "@/lib/secciones-configuracion";
+
+const LOTE_FOTOS = 6;
 
 function muestras(filas: FilaCatalogo[], n = 4) {
   return filas.slice(0, n);
@@ -29,6 +39,12 @@ function ActualizarCatalogo() {
   const [aviso, setAviso] = useState("");
   const [nombreArchivo, setNombreArchivo] = useState("");
   const [confirmar, setConfirmar] = useState(false);
+  const [modoFichas, setModoFichas] = useState(false);
+  const [fotosReconocidas, setFotosReconocidas] = useState(0);
+  const [falloFotos, setFalloFotos] = useState(false);
+  const [progreso, setProgreso] = useState("");
+  const jpegPorClave = useRef(new Map<string, string>());
+  const lecturaId = useRef(0);
 
   const diff: DiffCatalogo | null = useMemo(() => {
     if (!filas) return null;
@@ -45,10 +61,16 @@ function ActualizarCatalogo() {
   }
 
   async function leerArchivo(file: File | undefined) {
+    const lectura = ++lecturaId.current;
     setErrorArchivo("");
     setFilas(null);
     setAviso("");
     setNombreArchivo("");
+    setModoFichas(false);
+    setFotosReconocidas(0);
+    setFalloFotos(false);
+    setProgreso("");
+    jpegPorClave.current = new Map();
     if (!file) return;
     const bajo = file.name.toLowerCase();
     if (
@@ -61,7 +83,96 @@ function ActualizarCatalogo() {
     }
     try {
       const buf = await file.arrayBuffer();
-      const { matriz, fotosFila } = matrizDesdeLibro(buf, file.name);
+      if (lecturaId.current !== lectura) return;
+      const { matriz, fotosFila, fotosBytes } = matrizDesdeLibro(buf, file.name);
+      if (esCatalogoDeFichas(matriz)) {
+        const { fichas, duplicadas } = fichasDeMatriz(matriz);
+        if (fichas.length === 0) {
+          setErrorArchivo(
+            "Vi fichas con Clave, pero ninguna trae clave y nombre.",
+          );
+          return;
+        }
+        const bytesPorClave = new Map<string, Uint8Array>();
+        for (const [fila, bytes] of fotosBytes) {
+          const clave = claveParaFoto(fila, fichas);
+          if (!clave) continue;
+          const id = clave.toUpperCase();
+          if (!bytesPorClave.has(id)) bytesPorClave.set(id, bytes);
+        }
+        const hashPorClave = new Map<string, string>();
+        for (const [id, bytes] of bytesPorClave) {
+          hashPorClave.set(id, hashBytesFoto(bytes));
+        }
+        const preview = diffCatalogo(
+          productos,
+          filasDesdeFichas(fichas, hashPorClave),
+        );
+        const subir = new Set(
+          [...preview.fotosCambian, ...preview.nuevos]
+            .filter((f) => f.fotoHash)
+            .map((f) => f.clave.toUpperCase()),
+        );
+        const hashOk = new Map<string, string>();
+        const jpeg = new Map<string, string>();
+        let leidas = 0;
+        let noLeidas = 0;
+        const total = subir.size;
+        for (const [id, bytes] of bytesPorClave) {
+          const hash = hashPorClave.get(id);
+          if (!hash) continue;
+          if (!subir.has(id)) {
+            hashOk.set(id, hash);
+            continue;
+          }
+          if (lecturaId.current !== lectura) return;
+          leidas += 1;
+          if (leidas === 1 || leidas % 8 === 0 || leidas === total) {
+            setAviso(`Preparando fotos ${leidas} de ${total}…`);
+            await new Promise((r) => setTimeout(r, 0));
+          }
+          const data = await jpegCatalogoDeBytes(bytes);
+          if (!data) {
+            noLeidas += 1;
+            continue;
+          }
+          hashOk.set(id, hash);
+          jpeg.set(id, data);
+        }
+        if (lecturaId.current !== lectura) return;
+        jpegPorClave.current = jpeg;
+        const filasFicha = filasDesdeFichas(fichas, hashOk);
+        setFilas(filasFicha);
+        setModoFichas(true);
+        setFotosReconocidas(bytesPorClave.size);
+        setFalloFotos(bytesPorClave.size > 0 && jpeg.size === 0 && noLeidas > 0);
+        setNombreArchivo(file.name);
+        const extras: string[] = [
+          "Leí las fichas. Cada foto queda con su clave.",
+        ];
+        if (bytesPorClave.size === 0) {
+          extras.push(
+            "No reconocí imágenes. Si fotos a cambiar queda en 0, no apliques: las fotos actuales se quedan.",
+          );
+        } else if (jpeg.size > 0) {
+          extras.push(`${jpeg.size} fotos listas para comparar.`);
+        } else if (subir.size === 0) {
+          extras.push("Las fotos de este archivo ya están en la app.");
+        }
+        if (noLeidas > 0) {
+          extras.push(
+            `${noLeidas} imagen${noLeidas === 1 ? "" : "es"} no se pudo leer.`,
+          );
+        }
+        if (duplicadas > 0) {
+          extras.push(
+            `${duplicadas} clave${duplicadas === 1 ? "" : "s"} repetida${duplicadas === 1 ? "" : "s"}: se usa la última.`,
+          );
+        }
+        setAviso(extras.join(" "));
+        return;
+      }
+
       const parsed = parseTablaCatalogo(matriz, fotosFila);
       if (parsed.error) {
         setErrorArchivo(parsed.error);
@@ -85,6 +196,7 @@ function ActualizarCatalogo() {
       }
       setAviso(extras.join(" "));
     } catch (err) {
+      if (lecturaId.current !== lectura) return;
       setErrorArchivo(
         err instanceof Error
           ? err.message
@@ -95,12 +207,98 @@ function ActualizarCatalogo() {
 
   const hayCambios =
     (diff?.actualizar.length ?? 0) + (diff?.nuevos.length ?? 0) > 0;
+  const fotosNuevas = diff?.nuevos.filter((f) => f.fotoHash).length ?? 0;
+
+  async function aplicar(password: string) {
+    if (!filas || !diff) return;
+    if (modoFichas) {
+      const nombres = filas.map((f) => ({ clave: f.clave, nombre: f.nombre }));
+      setProgreso("Guardando nombres…");
+      const res = await fetch("/api/admin/catalogo-actualizar", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ filas: nombres, password }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        throw new Error(data.error ?? "No se pudo actualizar.");
+      }
+      const pedidas = [...diff.fotosCambian, ...diff.nuevos].filter(
+        (f) => f.fotoHash && jpegPorClave.current.has(f.clave.toUpperCase()),
+      );
+      let hechas = 0;
+      for (let i = 0; i < pedidas.length; i += LOTE_FOTOS) {
+        const lote = pedidas.slice(i, i + LOTE_FOTOS).map((f) => ({
+          clave: f.clave,
+          fotoHash: f.fotoHash,
+          foto: jpegPorClave.current.get(f.clave.toUpperCase()) ?? "",
+        }));
+        setProgreso(
+          `Guardando fotos ${Math.min(i + lote.length, pedidas.length)} de ${pedidas.length}…`,
+        );
+        const fotoRes = await fetch("/api/admin/catalogo-fotos", {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ fotos: lote, password }),
+        });
+        const fotoData = (await fotoRes.json().catch(() => ({}))) as {
+          error?: string;
+          guardadas?: number;
+          omitidas?: number;
+        };
+        if (!fotoRes.ok) {
+          retry();
+          throw new Error(
+            `Se guardaron ${hechas} fotos y luego falló. ${fotoData.error ?? "Vuelve a subir el mismo Excel: las que ya quedaron no se repiten."}`,
+          );
+        }
+        if ((fotoData.omitidas ?? 0) > 0) {
+          retry();
+          throw new Error(
+            `Se guardaron ${hechas + (fotoData.guardadas ?? 0)} fotos. ${fotoData.omitidas} no tenían artículo. Vuelve a subir el mismo Excel.`,
+          );
+        }
+        hechas += fotoData.guardadas ?? lote.length;
+      }
+      retry();
+      setConfirmar(false);
+      setProgreso("");
+      jpegPorClave.current = new Map();
+      toast.success(
+        `Listo. ${diff.actualizar.length} actualizados, ${diff.nuevos.length} nuevos, ${hechas} fotos. Lo demás sigue.`,
+      );
+      return;
+    }
+
+    const res = await fetch("/api/admin/catalogo-actualizar", {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ filas, password }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      error?: string;
+      actualizar?: number;
+      nuevos?: number;
+      fotosCambian?: number;
+    };
+    if (!res.ok) {
+      throw new Error(data.error ?? "No se pudo actualizar.");
+    }
+    retry();
+    setConfirmar(false);
+    toast.success(
+      `Listo. ${data.actualizar ?? 0} actualizados, ${data.nuevos ?? 0} nuevos, ${data.fotosCambian ?? 0} fotos. Lo demás sigue.`,
+    );
+  }
 
   return (
     <div className="space-y-4">
       <CabeceraConfiguracion
         titulo="Actualizar catálogo"
-        descripcion="Sube Excel o CSV. Empareja por Clave: cambia nombre y foto si vienen distintas, agrega las nuevas. Celda de foto vacía o sin esa columna: no quita la foto. Lo que no está en el archivo se queda. No borra existencias ni esquemas."
+        descripcion="Sube el Excel de siempre. Lee cada ficha y junta la foto con su clave. Antes de la contraseña ves cuántas fotos cambian. Si ese número es 0, no apliques: las imágenes no se reconocieron. No borra existencias, esquemas, colores, tallas ni el código de proveedor."
         volverHref={HREF_CONFIGURACION}
       />
 
@@ -114,13 +312,18 @@ function ActualizarCatalogo() {
           onChange={(e) => void leerArchivo(e.target.files?.[0])}
         />
         <p className="text-xs text-muted-foreground">
-          Primera fila: Clave y Nombre. Foto, Fotos o URL es opcional. Si el
-          Excel trae la imagen sobre la fila, también se usa.
+          Sirve el Excel de fichas o una tabla con columnas Clave y Nombre.
+          Foto, Fotos o URL es opcional. Una celda de foto vacía no quita la
+          que ya está.
         </p>
       </div>
 
       {errorArchivo ? (
         <EmptyView titulo="Archivo inválido" detalle={errorArchivo} />
+      ) : null}
+
+      {aviso && !filas && !errorArchivo ? (
+        <p className="text-sm text-muted-foreground">{aviso}</p>
       ) : null}
 
       {!filas && !errorArchivo ? (
@@ -162,6 +365,21 @@ function ActualizarCatalogo() {
               <p className="text-sm text-muted-foreground">fotos a cambiar</p>
             </li>
           </ul>
+          {modoFichas && (fotosReconocidas === 0 || falloFotos) ? (
+            <p className="text-sm text-destructive" role="alert">
+              Fotos a cambiar: 0. No pulses Aplicar si lo que querías era subir
+              fotos. Las actuales se quedan.
+            </p>
+          ) : null}
+          {modoFichas &&
+          fotosReconocidas > 0 &&
+          !falloFotos &&
+          diff.fotosCambian.length === 0 &&
+          fotosNuevas === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              Las fotos de este archivo ya están. No se vuelven a subir.
+            </p>
+          ) : null}
           {muestras(diff.actualizar).length > 0 ? (
             <p className="text-sm text-muted-foreground">
               Ej. actualizar:{" "}
@@ -210,33 +428,17 @@ function ActualizarCatalogo() {
       <DialogQuitarConClave
         abierto={confirmar}
         titulo="¿Aplicar este catálogo?"
-        descripcion="Se actualizan nombres y las fotos que sí cambiaron. Se agregan claves nuevas. No se borra lo capturado ni los esquemas. Escribe tu contraseña y pulsa Sí."
+        descripcion={
+          progreso ||
+          "Se actualizan nombres y las fotos que sí cambiaron. Se agregan claves nuevas. No se borra lo capturado ni los esquemas. Escribe tu contraseña y pulsa Sí."
+        }
         idCampo="clave-actualizar-catalogo"
         etiquetaSi="Sí, actualizar"
-        onNo={() => setConfirmar(false)}
-        onConfirmarConClave={async (password) => {
-          if (!filas) return;
-          const res = await fetch("/api/admin/catalogo-actualizar", {
-            method: "POST",
-            credentials: "include",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ filas, password }),
-          });
-          const data = (await res.json().catch(() => ({}))) as {
-            error?: string;
-            actualizar?: number;
-            nuevos?: number;
-            fotosCambian?: number;
-          };
-          if (!res.ok) {
-            throw new Error(data.error ?? "No se pudo actualizar.");
-          }
-          retry();
+        onNo={() => {
           setConfirmar(false);
-          toast.success(
-            `Listo. ${data.actualizar ?? 0} actualizados, ${data.nuevos ?? 0} nuevos, ${data.fotosCambian ?? 0} fotos. Lo demás sigue.`,
-          );
+          setProgreso("");
         }}
+        onConfirmarConClave={aplicar}
       />
     </div>
   );

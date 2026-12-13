@@ -69,6 +69,8 @@ export type Producto = {
   minimo: number;
   ubicacion: string;
   foto?: string;
+  /** Hash de los bytes crudos de la foto que subió el Excel. Si coincide, no se vuelve a guardar. */
+  fotoArchivo?: string;
   /** Más fotos de la misma prenda. La principal sigue siendo `foto`. */
   fotos?: string[];
   variantes?: Variante[];
