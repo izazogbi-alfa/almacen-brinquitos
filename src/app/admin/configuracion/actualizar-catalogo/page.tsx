@@ -26,7 +26,7 @@ import {
 import { jpegCatalogoDeBytes } from "@/lib/foto-catalogo-cliente";
 import { HREF_CONFIGURACION } from "@/lib/secciones-configuracion";
 
-const LOTE_FOTOS = 6;
+const LOTE_FOTOS = 4;
 
 function muestras(filas: FilaCatalogo[], n = 4) {
   return filas.slice(0, n);
@@ -43,7 +43,7 @@ function ActualizarCatalogo() {
   const [fotosReconocidas, setFotosReconocidas] = useState(0);
   const [falloFotos, setFalloFotos] = useState(false);
   const [progreso, setProgreso] = useState("");
-  const jpegPorClave = useRef(new Map<string, string>());
+  const bytesPorClave = useRef(new Map<string, Uint8Array>());
   const lecturaId = useRef(0);
 
   const diff: DiffCatalogo | null = useMemo(() => {
@@ -70,7 +70,7 @@ function ActualizarCatalogo() {
     setFotosReconocidas(0);
     setFalloFotos(false);
     setProgreso("");
-    jpegPorClave.current = new Map();
+    bytesPorClave.current = new Map();
     if (!file) return;
     const bajo = file.name.toLowerCase();
     if (
@@ -82,6 +82,9 @@ function ActualizarCatalogo() {
       return;
     }
     try {
+      setAviso("Leyendo el Excel. Si es el catálogo completo, espera en esta pantalla.");
+      await new Promise((r) => setTimeout(r, 40));
+      if (lecturaId.current !== lectura) return;
       const buf = await file.arrayBuffer();
       if (lecturaId.current !== lectura) return;
       const { matriz, fotosFila, fotosBytes } = matrizDesdeLibro(buf, file.name);
@@ -93,75 +96,35 @@ function ActualizarCatalogo() {
           );
           return;
         }
-        const bytesPorClave = new Map<string, Uint8Array>();
+        const fotosCrudas = new Map<string, Uint8Array>();
         for (const [fila, bytes] of fotosBytes) {
           const clave = claveParaFoto(fila, fichas);
           if (!clave) continue;
           const id = clave.toUpperCase();
-          if (!bytesPorClave.has(id)) bytesPorClave.set(id, bytes);
+          if (!fotosCrudas.has(id)) fotosCrudas.set(id, bytes);
         }
         const hashPorClave = new Map<string, string>();
-        for (const [id, bytes] of bytesPorClave) {
+        for (const [id, bytes] of fotosCrudas) {
           hashPorClave.set(id, hashBytesFoto(bytes));
         }
-        const preview = diffCatalogo(
-          productos,
-          filasDesdeFichas(fichas, hashPorClave),
-        );
-        const subir = new Set(
-          [...preview.fotosCambian, ...preview.nuevos]
-            .filter((f) => f.fotoHash)
-            .map((f) => f.clave.toUpperCase()),
-        );
-        const hashOk = new Map<string, string>();
-        const jpeg = new Map<string, string>();
-        let leidas = 0;
-        let noLeidas = 0;
-        const total = subir.size;
-        for (const [id, bytes] of bytesPorClave) {
-          const hash = hashPorClave.get(id);
-          if (!hash) continue;
-          if (!subir.has(id)) {
-            hashOk.set(id, hash);
-            continue;
-          }
-          if (lecturaId.current !== lectura) return;
-          leidas += 1;
-          if (leidas === 1 || leidas % 8 === 0 || leidas === total) {
-            setAviso(`Preparando fotos ${leidas} de ${total}…`);
-            await new Promise((r) => setTimeout(r, 0));
-          }
-          const data = await jpegCatalogoDeBytes(bytes);
-          if (!data) {
-            noLeidas += 1;
-            continue;
-          }
-          hashOk.set(id, hash);
-          jpeg.set(id, data);
-        }
         if (lecturaId.current !== lectura) return;
-        jpegPorClave.current = jpeg;
-        const filasFicha = filasDesdeFichas(fichas, hashOk);
+        bytesPorClave.current = fotosCrudas;
+        const filasFicha = filasDesdeFichas(fichas, hashPorClave);
         setFilas(filasFicha);
         setModoFichas(true);
-        setFotosReconocidas(bytesPorClave.size);
-        setFalloFotos(bytesPorClave.size > 0 && jpeg.size === 0 && noLeidas > 0);
+        setFotosReconocidas(fotosCrudas.size);
+        setFalloFotos(false);
         setNombreArchivo(file.name);
         const extras: string[] = [
           "Leí las fichas. Cada foto queda con su clave.",
         ];
-        if (bytesPorClave.size === 0) {
+        if (fotosCrudas.size === 0) {
           extras.push(
             "No reconocí imágenes. Si fotos a cambiar queda en 0, no apliques: las fotos actuales se quedan.",
           );
-        } else if (jpeg.size > 0) {
-          extras.push(`${jpeg.size} fotos listas para comparar.`);
-        } else if (subir.size === 0) {
-          extras.push("Las fotos de este archivo ya están en la app.");
-        }
-        if (noLeidas > 0) {
+        } else {
           extras.push(
-            `${noLeidas} imagen${noLeidas === 1 ? "" : "es"} no se pudo leer.`,
+            `${fotosCrudas.size} fotos listas. Al aplicar se guardan de pocas en pocas: no cierres esta pantalla.`,
           );
         }
         if (duplicadas > 0) {
@@ -234,18 +197,30 @@ function ActualizarCatalogo() {
         }
       }
       const pedidas = [...diff.fotosCambian, ...diff.nuevos].filter(
-        (f) => f.fotoHash && jpegPorClave.current.has(f.clave.toUpperCase()),
+        (f) => f.fotoHash && bytesPorClave.current.has(f.clave.toUpperCase()),
       );
       let hechas = 0;
+      let noLeidas = 0;
       for (let i = 0; i < pedidas.length; i += LOTE_FOTOS) {
-        const lote = pedidas.slice(i, i + LOTE_FOTOS).map((f) => ({
-          clave: f.clave,
-          fotoHash: f.fotoHash,
-          foto: jpegPorClave.current.get(f.clave.toUpperCase()) ?? "",
-        }));
-        setProgreso(
-          `Guardando fotos ${Math.min(i + lote.length, pedidas.length)} de ${pedidas.length}…`,
-        );
+        const grupo = pedidas.slice(i, i + LOTE_FOTOS);
+        const lote: { clave: string; fotoHash: string; foto: string }[] = [];
+        for (const f of grupo) {
+          const id = f.clave.toUpperCase();
+          const raw = bytesPorClave.current.get(id);
+          bytesPorClave.current.delete(id);
+          if (!raw || !f.fotoHash) continue;
+          setProgreso(
+            `Guardando fotos ${Math.min(i + lote.length + 1, pedidas.length)} de ${pedidas.length}…`,
+          );
+          await new Promise((r) => setTimeout(r, 0));
+          const foto = await jpegCatalogoDeBytes(raw);
+          if (!foto) {
+            noLeidas += 1;
+            continue;
+          }
+          lote.push({ clave: f.clave, fotoHash: f.fotoHash, foto });
+        }
+        if (lote.length === 0) continue;
         const fotoRes = await fetch("/api/admin/catalogo-fotos", {
           method: "POST",
           credentials: "include",
@@ -268,9 +243,11 @@ function ActualizarCatalogo() {
       retry();
       setConfirmar(false);
       setProgreso("");
-      jpegPorClave.current = new Map();
+      bytesPorClave.current = new Map();
       toast.success(
-        `Listo. ${diff.actualizar.length} actualizados, ${diff.nuevos.length} nuevos, ${hechas} fotos. Lo demás sigue.`,
+        noLeidas > 0
+          ? `Listo. ${hechas} fotos guardadas. ${noLeidas} no se pudieron leer. Lo demás sigue.`
+          : `Listo. ${diff.actualizar.length} actualizados, ${diff.nuevos.length} nuevos, ${hechas} fotos. Lo demás sigue.`,
       );
       return;
     }

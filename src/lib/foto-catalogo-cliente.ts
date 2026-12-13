@@ -16,10 +16,22 @@ function mimeDeBytes(bytes: Uint8Array) {
   return "";
 }
 
+function aBase64(bytes: Uint8Array) {
+  let bin = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
 /** Baja la foto del Excel a un JPEG chico, como las del catálogo. */
 export async function jpegCatalogoDeBytes(
   bytes: Uint8Array,
 ): Promise<string | null> {
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes.length <= 100_000) {
+    return `data:image/jpeg;base64,${aBase64(bytes)}`;
+  }
   const mime = mimeDeBytes(bytes);
   if (!mime || typeof createImageBitmap !== "function") return null;
   const blob = new Blob([Uint8Array.from(bytes)], { type: mime });
