@@ -28,7 +28,7 @@ function etiqueta(raw: unknown) {
 }
 
 export function esEtiquetaClave(raw: unknown) {
-  return plano(raw) === "clave:";
+  return /^clave\s*:\s*$/.test(plano(raw));
 }
 
 /** El Excel de fichas trae muchas celdas "Clave:", no una tabla. */

@@ -213,16 +213,25 @@ function ActualizarCatalogo() {
     if (!filas || !diff) return;
     if (modoFichas) {
       const nombres = filas.map((f) => ({ clave: f.clave, nombre: f.nombre }));
-      setProgreso("Guardando nombres…");
-      const res = await fetch("/api/admin/catalogo-actualizar", {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ filas: nombres, password }),
-      });
-      const data = (await res.json().catch(() => ({}))) as { error?: string };
-      if (!res.ok) {
-        throw new Error(data.error ?? "No se pudo actualizar.");
+      const TAM_NOMBRES = 200;
+      for (let i = 0; i < nombres.length; i += TAM_NOMBRES) {
+        const lote = nombres.slice(i, i + TAM_NOMBRES);
+        setProgreso(
+          `Guardando nombres ${Math.min(i + lote.length, nombres.length)} de ${nombres.length}…`,
+        );
+        const res = await fetch("/api/admin/catalogo-actualizar", {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ filas: lote, password }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        if (!res.ok) {
+          throw new Error(
+            data.error ??
+              "No se pudo guardar el catálogo. Prueba otra vez.",
+          );
+        }
       }
       const pedidas = [...diff.fotosCambian, ...diff.nuevos].filter(
         (f) => f.fotoHash && jpegPorClave.current.has(f.clave.toUpperCase()),
@@ -252,12 +261,6 @@ function ActualizarCatalogo() {
           retry();
           throw new Error(
             `Se guardaron ${hechas} fotos y luego falló. ${fotoData.error ?? "Vuelve a subir el mismo Excel: las que ya quedaron no se repiten."}`,
-          );
-        }
-        if ((fotoData.omitidas ?? 0) > 0) {
-          retry();
-          throw new Error(
-            `Se guardaron ${hechas + (fotoData.guardadas ?? 0)} fotos. ${fotoData.omitidas} no tenían artículo. Vuelve a subir el mismo Excel.`,
           );
         }
         hechas += fotoData.guardadas ?? lote.length;

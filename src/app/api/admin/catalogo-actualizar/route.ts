@@ -10,6 +10,7 @@ import { exigirAdmin, exigirCsrf } from "@/server/auth";
 import { contrasenaCoincide, withStore } from "@/server/store";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 function filasValidas(raw: unknown): FilaCatalogo[] | null {
   if (!Array.isArray(raw)) return null;
@@ -86,7 +87,12 @@ export async function POST(request: Request) {
     );
   }
 
-  const resultado = await withStore((store) => {
+  let resultado: {
+    preview: ReturnType<typeof diffCatalogo>;
+    total: number;
+  };
+  try {
+    resultado = await withStore((store) => {
     const sesionesAntes = store.sesiones;
     const movimientosAntes = store.movimientos;
     const pedidosAntes = store.pedidos;
@@ -101,7 +107,14 @@ export async function POST(request: Request) {
     store.movimientos = movimientosAntes;
     store.pedidos = pedidosAntes;
     return { preview, total: store.productos.length };
-  });
+    });
+  } catch (error) {
+    console.error("catalogo actualizar", error);
+    return NextResponse.json(
+      { error: "No se pudo guardar el catálogo. Prueba otra vez." },
+      { status: 500 },
+    );
+  }
 
   return NextResponse.json({
     ok: true,

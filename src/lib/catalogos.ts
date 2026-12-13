@@ -257,7 +257,10 @@ export function sanitizarArticuloSinFabrica(
   producto: Producto,
   catalogos: Catalogos,
 ): Producto {
-  const id = producto.esquemaConteo?.trim();
+  const id =
+    typeof producto.esquemaConteo === "string"
+      ? producto.esquemaConteo.trim()
+      : "";
   if (id && esquemaPorId(catalogos, id)) {
     return normalizarEtiquetasProducto(producto);
   }

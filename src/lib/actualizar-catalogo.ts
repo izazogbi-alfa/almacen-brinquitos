@@ -72,16 +72,33 @@ type LibroConArchivos = XLSX.WorkBook & {
   keys?: string[];
 };
 
+/** El Excel guarda la imagen como texto binario. UTF-8 la rompe y el navegador no la lee. */
+export function bytesDeTextoBinario(texto: string): Uint8Array {
+  for (let i = 0; i < texto.length; i++) {
+    if (texto.charCodeAt(i) > 255) return new TextEncoder().encode(texto);
+  }
+  const out = new Uint8Array(texto.length);
+  for (let i = 0; i < texto.length; i++) out[i] = texto.charCodeAt(i) & 0xff;
+  return out;
+}
+
+function bytesDeValor(raw: unknown): Uint8Array | null {
+  if (!raw) return null;
+  if (raw instanceof Uint8Array) return raw;
+  if (typeof Buffer !== "undefined" && Buffer.isBuffer(raw)) {
+    return new Uint8Array(raw);
+  }
+  if (typeof raw === "string") return bytesDeTextoBinario(raw);
+  if (Array.isArray(raw) && raw.every((n) => typeof n === "number")) {
+    return Uint8Array.from(raw);
+  }
+  return null;
+}
+
 function bytesDeEntrada(entry: unknown): Uint8Array | null {
-  if (!entry) return null;
-  if (entry instanceof Uint8Array) return entry;
-  if (typeof Buffer !== "undefined" && Buffer.isBuffer(entry)) {
-    return new Uint8Array(entry);
-  }
-  if (typeof entry === "string") {
-    return new TextEncoder().encode(entry);
-  }
-  if (typeof entry !== "object") return null;
+  const directo = bytesDeValor(entry);
+  if (directo) return directo;
+  if (!entry || typeof entry !== "object") return null;
   const o = entry as {
     content?: unknown;
     data?: unknown;
@@ -89,17 +106,17 @@ function bytesDeEntrada(entry: unknown): Uint8Array | null {
     asNodeBuffer?: () => Buffer;
     _data?: { compressedContent?: Uint8Array; uncompressedContent?: Uint8Array };
   };
-  if (typeof o.asUint8Array === "function") return o.asUint8Array();
+  if (typeof o.asUint8Array === "function") {
+    const bytes = bytesDeValor(o.asUint8Array());
+    if (bytes) return bytes;
+  }
   if (typeof o.asNodeBuffer === "function") {
-    return new Uint8Array(o.asNodeBuffer());
+    const bytes = bytesDeValor(o.asNodeBuffer());
+    if (bytes) return bytes;
   }
-  if (o.content instanceof Uint8Array) return o.content;
-  if (typeof Buffer !== "undefined" && Buffer.isBuffer(o.content)) {
-    return new Uint8Array(o.content);
-  }
-  if (typeof o.content === "string") return new TextEncoder().encode(o.content);
-  if (o.data instanceof Uint8Array) return o.data;
-  if (o._data?.uncompressedContent) return o._data.uncompressedContent;
+  const content = bytesDeValor(o.content) ?? bytesDeValor(o.data);
+  if (content) return content;
+  if (o._data?.uncompressedContent) return bytesDeValor(o._data.uncompressedContent);
   return null;
 }
 
@@ -122,6 +139,13 @@ function archivoZip(files: ZipFiles | undefined, path: string) {
       ([k]) => k.replace(/\\/g, "/").replace(/^\//, "") === n,
     )?.[1]
   );
+}
+
+function mimeDeBytesImagen(bytes: Uint8Array, path: string) {
+  if (bytes[0] === 0xff && bytes[1] === 0xd8) return "image/jpeg";
+  if (bytes[0] === 0x89 && bytes[1] === 0x50) return "image/png";
+  if (bytes[0] === 0x47 && bytes[1] === 0x49) return "image/gif";
+  return mimeDeImagen(path);
 }
 
 function mimeDeImagen(path: string) {
@@ -171,11 +195,51 @@ export function parseRelsDibujo(xml: string): Record<string, string> {
   return mapa;
 }
 
-function mediaPathDeTarget(target: string) {
-  const limpio = target.replace(/\\/g, "/");
-  if (limpio.startsWith("/")) return limpio.slice(1);
-  const nombre = limpio.split("/").pop();
-  return nombre ? `xl/media/${nombre}` : "";
+function candidatosMedia(target: string | undefined, embed: string) {
+  const candidatos: string[] = [];
+  const agregar = (path: string) => {
+    const limpio = path.replace(/\\/g, "/").replace(/^\//, "");
+    if (limpio && !candidatos.includes(limpio)) candidatos.push(limpio);
+  };
+  if (target) {
+    const limpio = target.replace(/\\/g, "/");
+    if (limpio.startsWith("/")) agregar(limpio.slice(1));
+    const nombre = limpio.split("/").pop();
+    if (nombre) agregar(`xl/media/${nombre}`);
+  }
+  if (embed) {
+    agregar(`xl/media/${embed}`);
+    for (const ext of [".png", ".jpg", ".jpeg", ".gif", ".webp"]) {
+      agregar(`xl/media/${embed}${ext}`);
+    }
+  }
+  return candidatos;
+}
+
+function bytesDeMedia(
+  files: ZipFiles,
+  target: string | undefined,
+  embed: string,
+): { bytes: Uint8Array; mediaPath: string } | null {
+  for (const path of candidatosMedia(target, embed)) {
+    const bytes = bytesDeEntrada(archivoZip(files, path));
+    if (bytes && bytes.length >= 24) return { bytes, mediaPath: path };
+  }
+  const embedBajo = embed.toLowerCase();
+  const nombre = target?.replace(/\\/g, "/").split("/").pop()?.toLowerCase();
+  const hit = Object.keys(files).find((key) => {
+    const n = key.replace(/\\/g, "/").replace(/^\//, "").toLowerCase();
+    if (!n.includes("media/")) return false;
+    if (nombre && (n.endsWith(`/${nombre}`) || n === nombre)) return true;
+    if (embedBajo && (n.endsWith(`/${embedBajo}`) || n.endsWith(`/${embedBajo}.png`) || n.endsWith(`/${embedBajo}.jpg`) || n.endsWith(`/${embedBajo}.jpeg`))) {
+      return true;
+    }
+    return false;
+  });
+  if (!hit) return null;
+  const bytes = bytesDeEntrada(files[hit]);
+  if (!bytes || bytes.length < 24) return null;
+  return { bytes, mediaPath: hit };
 }
 
 function recorrerFotosEmpotradas(
@@ -196,12 +260,9 @@ function recorrerFotosEmpotradas(
       .replace(/drawings\/(drawing\d+\.xml)$/i, "drawings/_rels/$1.rels");
     const rels = parseRelsDibujo(textoDeEntrada(archivoZip(files, relPath)));
     for (const ancla of parseAnclasDibujo(xml)) {
-      const target = rels[ancla.embed];
-      if (!target) continue;
-      const mediaPath = mediaPathDeTarget(target);
-      const bytes = bytesDeEntrada(archivoZip(files, mediaPath));
-      if (!bytes || bytes.length < 24) continue;
-      visit(ancla.row, bytes, mediaPath);
+      const hallada = bytesDeMedia(files, rels[ancla.embed], ancla.embed);
+      if (!hallada) continue;
+      visit(ancla.row, hallada.bytes, hallada.mediaPath);
     }
   }
 }
@@ -219,7 +280,7 @@ export function fotosBytesPorFila(wb: XLSX.WorkBook): Map<number, Uint8Array> {
 export function fotosEmpotradasPorFila(wb: XLSX.WorkBook): Map<number, string> {
   const out = new Map<number, string>();
   recorrerFotosEmpotradas(wb, (row, bytes, mediaPath) => {
-    const data = `data:${mimeDeImagen(mediaPath)};base64,${aBase64(bytes)}`;
+    const data = `data:${mimeDeBytesImagen(bytes, mediaPath)};base64,${aBase64(bytes)}`;
     if (!sanitizarFotoCatalogo(data) && data.length > FOTO_DATA_MAX) {
       return;
     }

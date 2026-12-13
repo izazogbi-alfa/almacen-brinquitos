@@ -5,18 +5,22 @@ import { guardarJpegCatalogo } from "@/server/foto-catalogo";
 import { contrasenaCoincide, withStore } from "@/server/store";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 const MAX_LOTE = 8;
-const JPEG_MAX = 150_000;
+const JPEG_MAX = 200_000;
 
 type FotoEntrada = { clave: string; foto: string; fotoHash: string };
 
 function jpegDeDataUrl(raw: string): Buffer | null {
-  const match = /^data:image\/jpeg;base64,([A-Za-z0-9+/=\s]+)$/.exec(raw.trim());
+  const match =
+    /^data:image\/jpeg(?:;charset=[^;,]+)?;base64,([A-Za-z0-9+/=\s]+)$/.exec(
+      raw.trim(),
+    );
   if (!match?.[1]) return null;
-  if (raw.length > JPEG_MAX + 40) return null;
-  const buf = Buffer.from(match[1], "base64");
-  if (buf.length < 100 || buf.length > JPEG_MAX) return null;
+  if (raw.length > JPEG_MAX * 2) return null;
+  const buf = Buffer.from(match[1].replace(/\s/g, ""), "base64");
+  if (buf.length < 32 || buf.length > JPEG_MAX) return null;
   if (buf[0] !== 0xff || buf[1] !== 0xd8) return null;
   return buf;
 }
@@ -33,11 +37,11 @@ function fotosValidas(raw: unknown): FotoEntrada[] | null {
     const foto = typeof o.foto === "string" ? o.foto : "";
     const fotoHash = typeof o.fotoHash === "string" ? o.fotoHash.trim() : "";
     if (!clave || !/^[\da-f]{16}$/.test(fotoHash) || !jpegDeDataUrl(foto)) {
-      return null;
+      continue;
     }
     out.push({ clave, foto, fotoHash });
   }
-  return out;
+  return out.length > 0 ? out : null;
 }
 
 export async function POST(request: Request) {
@@ -114,7 +118,7 @@ export async function POST(request: Request) {
   const escritas: { clave: string; fotoHash: string; url: string }[] = [];
   for (const item of pendientes) {
     try {
-      const url = await guardarJpegCatalogo(item.clave, item.jpeg);
+      const url = await guardarJpegCatalogo(item.clave, item.jpeg, item.fotoHash);
       escritas.push({ clave: item.clave, fotoHash: item.fotoHash, url });
     } catch (err) {
       if (escritas.length > 0) {

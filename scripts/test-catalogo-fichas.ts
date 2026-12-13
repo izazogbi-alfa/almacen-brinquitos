@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   aplicarFilasCatalogo,
+  bytesDeTextoBinario,
   diffCatalogo,
   matrizDesdeLibro,
   parseRelsDibujo,
@@ -118,5 +119,15 @@ const fila330 = tabla.filas.find((f) => f.clave === "330");
 assert.equal(fila330?.nombre, "Camisa");
 assert.match(fila330?.foto ?? "", /^data:image\/png;base64,/);
 assert.equal(esCatalogoDeFichas(libro.matriz), false);
+
+const binario = bytesDeTextoBinario(String.fromCharCode(0xff, 0xd8, 0xff, 0x00));
+assert.equal(binario[0], 0xff);
+assert.equal(binario[1], 0xd8);
+assert.equal(binario.length, 4);
+
+const rid = readFileSync("scripts/fixtures/ficha-rid.bin");
+const libroRid = matrizDesdeLibro(rid, "ficha-rid.xlsx");
+const fotoRid = libroRid.fotosBytes.get(1);
+assert.ok(fotoRid && fotoRid[0] === 0x89 && fotoRid[1] === 0x50);
 
 console.log("ok catalogo-fichas");
